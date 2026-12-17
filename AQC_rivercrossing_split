@@ -1,0 +1,174 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import linalg
+from itertools import product
+
+# Initialization
+n = 4 
+d = 3 #d-qudit
+N = d**n
+D = 1 # distance from the left bank of the river to the right bank 
+L_y = .15
+dx = D / (n+1)
+dy = L_y / (d-1) 
+
+#time parameters
+Tfinal = 2500 #duration of the adiabatic evolution
+N_steps = 25000
+dt = Tfinal/N_steps
+
+# List all possible nodes 
+setA = list(range(1,n+1)) 
+setB = list(range(1,d+1))
+
+v = 1 #speed relative to water
+def Sfunc(x,y,f=1):
+        return 0.9 * v * np.exp(-(x-D/np.pi)**2) * f
+
+#relevant functions
+# Function to produce the Kronecker product of the initial trivial matrix and
+# the identity matrix for the nth qubit
+def nqubits(gate,k,n,m):
+    eye = np.eye(m)
+    gates = []
+
+    for i in range(n):
+        gates.append(gate if i == k else eye)
+    matrix_result = gates[0]
+    for j in gates[1:]:
+        matrix_result = np.kron(matrix_result,j)
+    return matrix_result
+
+# a function that calculates the time step of each node
+def time_step(node_i,node_f):
+    x_i= node_i[0]*dx
+    x_f= node_f[0]*dx
+    y_i= (node_i[1]-1)*dy - L_y/2
+    y_f = (node_f[1]-1)*dy - L_y/2
+    delta = (y_f - y_i) / (x_f - x_i) 
+    S = Sfunc((x_i + x_f)/2, (y_i + y_f)/2)
+    return ((x_f - x_i) * (1 + delta**2)) / (np.sqrt((1+ delta**2) * v**2 - S**2)- delta * S) 
+  
+  
+# a function that calculates each route
+def calculate_cost(route):
+    total_cost = 0
+
+    for i in range(len(route) - 1):
+        total_cost += time_step(route[i], route[i + 1])
+
+    total_cost += time_step((0,int((d+1)/2)), route[0]) #first step
+    total_cost += time_step(route[-1], (n+1,int((d+1)/2)))     #last step
+
+    return total_cost
+
+
+
+
+# Construct the single qudit operator
+X = np.zeros((d, d))
+for j in range(d - 1):
+    X[j, j+1] = 1
+    X[j+1, j] = 1
+
+
+# choose an initial Hamiltonian H_i
+
+H0 = np.zeros((N,N), dtype=float)
+
+for k in range(n):
+    H0 = H0 + nqubits(X,k,n,d)
+    
+H0 = -H0
+#H0 is an nxd matrix
+
+
+# Iterative process to calculate the time cost of the routes
+Hpdiag = np.zeros(N, dtype=float)
+for index,steps in enumerate(product(setB, repeat=n)):
+    route = list(zip(setA, steps))
+
+    # calculate time costs
+    time_cost = calculate_cost(route)
+    
+    Hpdiag[index]= time_cost
+
+print(Hpdiag)
+
+# for i in range(N):
+#     Hpsi[i] = Hpdiag[i]*Psi[i]
+
+
+#Initial state (Uniform Superposition)
+psi_0 = np.sin(np.arange(1, d+1)*np.pi/(d+1))
+psi_0 = np.sqrt(2/(d+1)) * psi_0
+Psi_0 = 1 
+
+for k in range(n):
+    Psi_0 = np.kron(psi_0,Psi_0)
+
+
+# Schedule function (to distinguish from Sfunc)
+def Sched_func(t):
+    return 1/Tfinal*t
+
+#Split Hamiltonian should be: -(-1-t/Tfinal)Hx + t/Tfinal(Hpdiag)
+#where A = t/Tfinal(Hpdiag), B=-1(1-t/Tfinal)Hx
+
+
+              
+U_A = np.exp(-1j*Hpdiag*dt**2/(4*Tfinal))
+U_APlus = np.exp(-1j*Hpdiag*dt**2/(2*Tfinal))
+U_B = linalg.expm(-1j*(1-dt/(2*Tfinal))*H0*dt)
+U_BPlus = linalg.expm(+1j*H0*dt**2/Tfinal)
+
+
+t = 0
+Psi = Psi_0.copy()
+while t < Tfinal:    
+     Psi = U_A * Psi # product  of first term (U_A) and Psi
+     Psi = U_B @ Psi # matrix product of second term (U_B) and Psi
+     Psi = U_A * Psi # product of third term (U_A) and Psi
+     U_A = U_A * U_APlus
+     U_B = U_B @ U_BPlus 
+     t += dt
+
+ # Storing the final values
+PsiFinal = Psi
+PsiFinal_SQ = np.abs(PsiFinal)**2
+max_index = round(PsiFinal_SQ.argmax())
+
+def convert2ditstring(index, n, m):
+    bitstr = np.zeros(n, dtype=int)
+    number = index
+
+    for i in range(n):
+        check = number // m**(n-i-1)
+        bitstr[i] = check
+        number = number % m**(n-i-1)
+    bitstr = bitstr + 1    
+        
+    return bitstr
+
+def convert2index(dits,dim,d):
+    check_index = 0
+    for i in range(dim):
+        check_index += int(dits[i])*d**(dim-1-i)
+        
+    return check_index
+
+num2str = ' '.join(map(str,convert2ditstring(max_index,n,d)))
+print("The ditstring is", num2str)
+Fid = f"{PsiFinal_SQ.max():.4%}"
+print("Fidelity is", Fid)
+
+plt.figure(1)
+plt.clf()
+plt.bar(range(N),PsiFinal_SQ)
+plt.xlabel("Route index")
+plt.ylabel("Probability")
+plt.title("Final probability distribution")
+plt.grid(axis='y', alpha=0.3)
+plt.tight_layout()
+plt.show()
+
